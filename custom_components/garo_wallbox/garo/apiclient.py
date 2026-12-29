@@ -66,14 +66,21 @@ class ApiClient:
     async def async_get_external_meter(self, meter: GaroMeter | None = None) -> GaroMeter:        
         return await self._async_get_meter('meterinfo/EXTERNAL', meter)
     
+    async def async_get_internal_meter(self, meter: GaroMeter | None = None) -> GaroMeter:
+        return await self._async_get_meter('meterinfo/INTERNAL', meter)
+
     async def async_get_central100_meter(self, meter: GaroMeter | None = None) -> GaroMeter:
         return await self._async_get_meter('meterinfo/CENTRAL100', meter)
     
     async def async_get_central101_meter(self, meter: GaroMeter | None = None) -> GaroMeter:
         return await self._async_get_meter('meterinfo/CENTRAL101', meter)
     
-    def _is_own_meter(self, serial_number) -> bool:
-        return self._configuration is not None and serial_number in self._configuration.own_meter_serials
+    def _is_wrong_meter(self, endpoint: str, serial_number) -> bool:
+        """Compare with the built-in meters listed in the configuration, if it lists any."""
+        own = self._configuration.own_meter_serials if self._configuration else set()
+        if endpoint == 'meterinfo/INTERNAL':
+            return bool(own) and serial_number not in own
+        return serial_number in own
 
     async def _async_get_meter(self, endpoint:str, meter: GaroMeter | None = None) -> GaroMeter:
         await self._async_load_meter_info()
@@ -83,12 +90,12 @@ class ApiClient:
         data = await response.json()
         if not data:
             raise NoReadingError(f'{endpoint} answered without a reading')
-        # The wallbox sometimes answers with the reading of its built-in meter. The serial
+        # The wallbox sometimes answers with the reading of another of its meters. The serial
         # number is the only thing that tells the readings apart.
         serial_number = data.get('meterSerial', meter.serial_number if meter else None)
         if meter is None:
-            if self._is_own_meter(serial_number):
-                raise NoReadingError(f'{endpoint} answered with the built-in meter {serial_number}')
+            if self._is_wrong_meter(endpoint, serial_number):
+                raise NoReadingError(f'{endpoint} answered with another meter, {serial_number}')
             return GaroMeter(data, self._current_divider, self._power_divider)
         if serial_number != meter.serial_number:
             raise NoReadingError(f'{endpoint} answered with meter {serial_number} instead of {meter.serial_number}')
