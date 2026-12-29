@@ -1,3 +1,4 @@
+from .exceptions import NoReadingError, NotSupportedError
 from .garostatus import GaroStatus
 from .garocharger import GaroCharger
 from .apiclient import ApiClient

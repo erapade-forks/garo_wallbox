@@ -25,6 +25,13 @@ class GaroConfig:
 
 
         slaves = utils.read_value(json, 'slaveList', [])
+        # Meters built into this wallbox and the ones connected to it.
+        self.own_meter_serials = {
+            serial for serial in [
+                utils.read_value(json, 'meterSerialNumber', None),
+                *(utils.read_value(slave, 'meterSerial', None) for slave in slaves),
+            ] if serial and str(serial) not in ('0', '-1')
+        }
         self._master_charger: GaroCharger
         self._twin_charger: GaroCharger | None = None
         self._slaves: list[GaroCharger] = []
