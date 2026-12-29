@@ -45,7 +45,7 @@ Depending on your wallbox's model and configuration (twin outlets, RFID reader, 
 - **Select** - charge mode (`On`/`Off`/`Schedule`) and cable lock mode per outlet
 - **Number** - charge current limit, and, when an energy meter is present, mains voltage and load-balancing main fuse rating
 - **Switch** - charge limiter enable/disable, RFID authorization (if a reader is present), and calculated power values (diagnostic)
-- **Button** - restart the wallbox
+- **Button** - restart the wallbox (disabled by default, and not supported by newer wallbox software such as 1.3.8)
 - **Update** - reports and installs available firmware updates
 
 ## Services

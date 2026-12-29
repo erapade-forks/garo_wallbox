@@ -1,4 +1,11 @@
+import time
+
 from . import utils
+
+# The wallbox keeps answering with its last reading when a meter goes silent. It asks the
+# meter again when the reading is older than 8 s, so a live meter gets a new read time.
+STALE_AFTER_SECONDS = 60
+STALE_AFTER_POLLS = 2
 
 class GaroMeter:
     def __init__(
@@ -20,6 +27,10 @@ class GaroMeter:
         self._apparent_power = 0.0
         self._accumulated_energy = 0.0
 
+        self._read_time = None
+        self._last_fresh = time.monotonic()
+        self._polls_without_reading = 0
+
         self._has_changed = False
         self.load(json)
 
@@ -28,6 +39,14 @@ class GaroMeter:
         if not json:
             return False
         self._has_changed = False
+
+        read_time = utils.read_value(json, 'readTime', None)
+        if read_time is None or read_time != self._read_time:
+            self._read_time = read_time
+            self._last_fresh = time.monotonic()
+            self._polls_without_reading = 0
+        else:
+            self._polls_without_reading += 1
 
         self.serial_number = utils.read_value(json, 'meterSerial', self._serial_number)
         self.type = utils.read_value(json, 'type', self._type)
@@ -42,6 +61,16 @@ class GaroMeter:
         
         return self._has_changed
     
+    def mark_no_reading(self) -> None:
+        """Note that a poll gave no usable reading."""
+        self._polls_without_reading += 1
+
+    @property
+    def is_stale(self) -> bool:
+        """True when the values are too old to be shown as current."""
+        return (self._polls_without_reading >= STALE_AFTER_POLLS
+                and time.monotonic() - self._last_fresh > STALE_AFTER_SECONDS)
+
     @property
     def has_changed(self):
         return self._has_changed

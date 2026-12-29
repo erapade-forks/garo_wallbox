@@ -2,9 +2,11 @@ import logging
 
 from homeassistant.core import HomeAssistant
 from homeassistant.components.button import ButtonEntity, ButtonEntityDescription, ButtonDeviceClass
+from homeassistant.exceptions import HomeAssistantError
 
 from .coordinator import GaroDeviceCoordinator
 from .base import GaroEntity
+from .garo import NotSupportedError
 from . import GaroConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
@@ -34,4 +36,7 @@ class GaroRestartButton(GaroEntity, ButtonEntity):
 
     async def async_press(self) -> None:
         """Restart the wallbox."""
-        await self.coordinator.async_restart()
+        try:
+            await self.coordinator.async_restart()
+        except NotSupportedError as e:
+            raise HomeAssistantError("This wallbox can't be restarted from Home Assistant") from e

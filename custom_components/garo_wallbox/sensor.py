@@ -160,6 +160,10 @@ class GaroMeterSensorEntity(GaroMeterEntity, SensorEntity):
         self._meter = meter
         super().__init__(coordinator, entry, description.key, meter)
 
+    @property
+    def available(self) -> bool:
+        """The wallbox repeats the last reading of a silent meter, so check its age."""
+        return super().available and not self._meter.is_stale
 
     def _async_update_attrs(self) -> None:
         """Update the attributes of the sensor."""

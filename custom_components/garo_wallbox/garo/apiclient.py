@@ -3,6 +3,7 @@ import logging
 import time
 import datetime
 
+from .exceptions import NoReadingError, NotSupportedError
 from .garostatus import GaroStatus
 from .garoconfig import GaroConfig
 from .garocharger import GaroCharger
@@ -20,7 +21,8 @@ class ApiClient:
     def __init__(self, client: aiohttp.ClientSession, host: str):
         self._client = client
         self._host = host
-        self._pre_v1_3 = False
+        # None until the first successful request has shown which API the wallbox has.
+        self._pre_v1_3: bool | None = None
         self._configuration: GaroConfig | None = None
         self._has_meter_info = False
         self._current_divider = 1
@@ -70,14 +72,27 @@ class ApiClient:
     async def async_get_central101_meter(self, meter: GaroMeter | None = None) -> GaroMeter:
         return await self._async_get_meter('meterinfo/CENTRAL101', meter)
     
+    def _is_own_meter(self, serial_number) -> bool:
+        return self._configuration is not None and serial_number in self._configuration.own_meter_serials
+
     async def _async_get_meter(self, endpoint:str, meter: GaroMeter | None = None) -> GaroMeter:
         await self._async_load_meter_info()
-        response = await self._async_get(endpoint)
+        response = await self._async_request(endpoint)
+        if response.status != 200:
+            raise NoReadingError(f'{endpoint} answered with status {response.status}')
         data = await response.json()
+        if not data:
+            raise NoReadingError(f'{endpoint} answered without a reading')
+        # The wallbox sometimes answers with the reading of its built-in meter. The serial
+        # number is the only thing that tells the readings apart.
+        serial_number = data.get('meterSerial', meter.serial_number if meter else None)
         if meter is None:
-            meter = GaroMeter(data, self._current_divider, self._power_divider)
-        else:
-            meter.load(data)
+            if self._is_own_meter(serial_number):
+                raise NoReadingError(f'{endpoint} answered with the built-in meter {serial_number}')
+            return GaroMeter(data, self._current_divider, self._power_divider)
+        if serial_number != meter.serial_number:
+            raise NoReadingError(f'{endpoint} answered with meter {serial_number} instead of {meter.serial_number}')
+        meter.load(data)
         return meter
 		
     async def async_get_schema(self):
@@ -175,8 +190,11 @@ class ApiClient:
         await response.text()
 
     async def async_restart(self):
-        response = await self._async_get('warmreset')
-        await response.text()
+        response = await self._async_request('warmreset')
+        if response.status == 404:
+            # Removed from the wallbox software at some point, missing in 1.3.8.
+            raise NotSupportedError('The wallbox software has no restart endpoint')
+        await self._raise_for_status(response, 'GET', 'warmreset')
 
     async def async_get_update_info(self) -> dict:
         response = await self._async_get('updatecheck', True)
@@ -191,14 +209,30 @@ class ApiClient:
         return await response.json()
 
     async def _async_get(self, action: str, add_tick = False):
+        response = await self._async_request(action, add_tick)
+        if response.status != 200:
+            _LOGGER.debug('GET %s failed with status %s', action, response.status)
+            raise ConnectionError(f'GET {action} failed with status {response.status}')
+        return response
+
+    async def _async_request(self, action: str, add_tick = False):
+        """Send a GET request and return the response, whatever its status.
+
+        Wallboxes older than v1.3.1 have the API on another port. Which one to use is
+        settled by the first request that succeeds, and never changed after that: a
+        single failed request says nothing about the version of the wallbox.
+        """
         response = await self._client.request(method='GET', url=self._get_url(action, add_tick))
-        if response.status != 200 and not self._pre_v1_3:
+        if self._pre_v1_3 is not None:
+            return response
+        if response.status == 200:
+            self._pre_v1_3 = False
+            return response
+        old_response = await self._client.request(method='GET', url=self._get_url(action, add_tick, True))
+        if old_response.status == 200:
+            _LOGGER.info('Using the pre v1.3.1 endpoint')
             self._pre_v1_3 = True
-            _LOGGER.info('Switching to pre v1.3.1 endpoint')
-            response = await self._client.request(method='GET', url=self._get_url(action, add_tick))
-        if response.status != 200 and self._pre_v1_3:
-            _LOGGER.error('Could not connect to chargebox')
-            raise ConnectionError
+            return old_response
         return response
     
     async def _async_post(self, url: str, data=None):
@@ -229,9 +263,9 @@ class ApiClient:
         _LOGGER.error('%s %s failed with status %s: %s', method, url, response.status, body)
         raise ConnectionError(f'{method} {url} failed with status {response.status}')
 
-    def _get_url(self, action, add_tick = False):
+    def _get_url(self, action, add_tick = False, pre_v1_3: bool | None = None):
         tick = '' if add_tick == False else '?_={}'.format(current_milli_time())
-        if self._pre_v1_3:
+        if self._pre_v1_3 if pre_v1_3 is None else pre_v1_3:
             return f'http://{self._host}:2222/rest/chargebox/{action}{tick}'
         return f'http://{self._host}:8080/servlet/rest/chargebox/{action}{tick}'
     

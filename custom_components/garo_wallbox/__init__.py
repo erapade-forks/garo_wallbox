@@ -117,8 +117,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: GaroConfigEntry):
     except asyncio.TimeoutError:
         _LOGGER.debug("Connection to %s timed out", host)
         raise ConfigEntryNotReady
-    except ClientConnectionError:
-        _LOGGER.debug("ClientConnectionError to %s", host)
+    except ConfigEntryNotReady:
+        raise
+    except (ClientConnectionError, ConnectionError):
+        _LOGGER.debug("Could not connect to %s", host)
         raise ConfigEntryNotReady
     except Exception:  # pylint: disable=broad-except
         _LOGGER.error("Unexpected error creating device %s", host)

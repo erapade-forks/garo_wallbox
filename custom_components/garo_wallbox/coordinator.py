@@ -1,3 +1,4 @@
+from collections.abc import Awaitable, Callable
 import logging
 
 from datetime import timedelta, datetime, time
@@ -8,7 +9,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.storage import Store
 
-from .garo import ApiClient, GaroConfig, GaroStatus, GaroCharger, GaroMeter, GaroSchema, GaroLBConfig
+from .garo import ApiClient, GaroConfig, GaroStatus, GaroCharger, GaroMeter, GaroSchema, GaroLBConfig, NoReadingError
 from .garo.const import CableLockMode, PRODUCT_MAP, GaroProductInfo, Mode as GaroMode
 from . import const
 
@@ -190,6 +191,7 @@ class GaroMeterCoordinator(DataUpdateCoordinator[int]):
         self._lb_config: GaroLBConfig | None = None
         self._store = Store(hass, version=1, key="garo_meter")
         self._stored_data: dict|None = None
+        self._first_fetch_done = False
         
         self._update_id = 0
 
@@ -277,6 +279,25 @@ class GaroMeterCoordinator(DataUpdateCoordinator[int]):
         await self._api_client.async_set_lb_fuse101(fuse)
         await self.async_request_refresh()
 
+    async def _async_fetch_meter(
+        self,
+        fetch: Callable[[GaroMeter | None], Awaitable[GaroMeter]],
+        meter: GaroMeter | None,
+    ) -> GaroMeter | None:
+        """Fetch one meter, keeping the previous values when the wallbox has no usable reading."""
+        try:
+            fetched = await fetch(meter)
+        except NoReadingError as e:
+            _LOGGER.debug("No meter reading: %s", e)
+            if meter is not None:
+                meter.mark_no_reading()
+            return meter
+        if meter is None and self._first_fetch_done:
+            # Entities are only created during setup, so a meter that turns up later needs a reload.
+            _LOGGER.info("Meter %s found after setup, reloading", fetched.serial_number)
+            self._hass.config_entries.async_schedule_reload(self._entry.entry_id)
+        return fetched
+
     async def _fetch_device_data(self)->int:
         try:
             has_changed = False
@@ -284,22 +305,23 @@ class GaroMeterCoordinator(DataUpdateCoordinator[int]):
                 self._stored_data = await self._store.async_load() or {}
                 _LOGGER.debug("Loaded stored data: %s", self._stored_data)
             if self._config.local_load_balanced:
-                self._external_meter = await self._api_client.async_get_external_meter(self._external_meter)
-                if self._external_meter.has_changed:
+                self._external_meter = await self._async_fetch_meter(self._api_client.async_get_external_meter, self._external_meter)
+                if self._external_meter and self._external_meter.has_changed:
                     has_changed = True
             if self._config.group_load_balanced:
-                self._central100_meter = await self._api_client.async_get_central100_meter(self._central100_meter)
-                if self._central100_meter.has_changed:
+                self._central100_meter = await self._async_fetch_meter(self._api_client.async_get_central100_meter, self._central100_meter)
+                if self._central100_meter and self._central100_meter.has_changed:
                     has_changed = True
             if self._config.group_load_balanced101:
-                self._central101_meter = await self._api_client.async_get_central101_meter(self._central101_meter)
-                if self._central101_meter.has_changed:
+                self._central101_meter = await self._async_fetch_meter(self._api_client.async_get_central101_meter, self._central101_meter)
+                if self._central101_meter and self._central101_meter.has_changed:
                     has_changed = True
             if self._config.group_load_balanced or self._config.group_load_balanced101:
                 self._lb_config = await self._api_client.async_get_lb_config(self._lb_config)
                 if self._lb_config.has_changed:
                     has_changed = True
 
+            self._first_fetch_done = True
             if has_changed:
                 self._update_id += 1
         except Exception as e:
